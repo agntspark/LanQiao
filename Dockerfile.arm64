@@ -1,0 +1,29 @@
+# Build on a Linux amd64 or arm64 Docker host with BuildKit.
+FROM debian:bookworm-slim AS build
+RUN set -eux; native=$(dpkg --print-architecture); \
+    case "$native" in \
+    amd64) dpkg --add-architecture arm64; extra='gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user';; \
+    arm64) extra='';; *) exit 2;; esac; \
+    apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      gcc make libc6-dev openssl libssl-dev libsodium-dev python3 file \
+      libssl-dev:arm64 libsodium-dev:arm64 zlib1g-dev:arm64 libzstd-dev:arm64 $extra
+WORKDIR /src
+COPY Makefile keygen.sh lq.c envelope.h credentials.h ./
+COPY tests/check.py tests/resilience.py tests/
+RUN make test
+RUN set -eux; mkdir /out; \
+    aarch64-linux-gnu-gcc -O2 -DLQ_STATIC -static -s -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+      -std=c11 -Wall -Wextra -o /out/lq-arm64 lq.c \
+      -L/usr/lib/aarch64-linux-gnu -lssl -lcrypto -lsodium -lz -lzstd -ldl -pthread; \
+    file /out/lq-arm64 | grep 'ARM aarch64.*statically linked'
+# Disposable keys and loopback only. Fail the build unless the ARM client works.
+RUN set -eu; umask 077; t=$(mktemp -d); \
+    sh keygen.sh server "$t/s"; sh keygen.sh client "$t/c"; \
+    cp "$t/s/me.pem" "$t/c/peer.pem"; cp "$t/c/me.pem" "$t/s/peer.pem"; \
+    openssl rand -out "$t/s/pair.key" 32; cp "$t/s/pair.key" "$t/c/pair.key"; \
+    emu=''; if [ "$(dpkg --print-architecture)" = amd64 ]; then emu=qemu-aarch64; fi; \
+    ./lq echo 127.0.0.1 41178 "$t/s" & pid=$!; sleep 1; \
+    $emu /out/lq-arm64 check 127.0.0.1 41178 "$t/c"; kill "$pid"; wait "$pid"; \
+    rm -rf "$t"; cd /out; sha256sum lq-arm64 > SHA256SUMS
+FROM scratch
+COPY --from=build /out/ /
