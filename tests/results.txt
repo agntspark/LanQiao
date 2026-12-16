@@ -1,0 +1,62 @@
+cc  -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -std=c11 -Wall -Wextra -Wpedantic -o lq lq.c  -lssl -lcrypto -l:libsodium.so.23 -ldl -pthread
+cc  -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -std=c11 -Wall -Wextra -Wpedantic -DLQ_TEST -o lq-test lq.c  -lssl -lcrypto -l:libsodium.so.23 -ldl -pthread
+python3 tests/check.py
+PASS unauthenticated UDP not answered
+PASS valid-looking datagram with wrong outer key not answered
+PASS wrong server pin rejected
+PASS wrong client pin rejected
+PASS repeated authenticated UDP probe; no TUN
+PASS captured client datagrams bounded and all sample nonces unique
+PASS loss of first handshake packet, 1160-byte upload, encrypted body
+PASS reverse direction
+PASS length, IPv6, MTU, source, private/metadata and reverse-destination checks
+PASS captured datagram replay not delivered twice
+PASS ciphertext tamper dropped and next valid packet accepted
+PASS 100 sequential packets through the test adapter
+PASS 512 mixed packets, headroom and credit bound. Inner=234496, UDP bodies=287736, padding=8696, max=1252 bytes, UDP-body overhead=22.7%
+PASS non-private key rejected
+PASS offline pin cross-check and fail-closed role, directory, symlink, FIFO, short key
+PASS first full-size datagram lost in each direction and recovered
+PASS one-way size limit denied readiness despite successful small handshake
+PASS PSK alone opens captured bootstrap but neither sampled application direction
+PASS legitimate reordered packets delivered once
+PASS bad IP checksum and forged reverse private-source packets refused
+PASS live client rekey with lost reply and old association replay rejected
+PASS 16000 alternating directions, byte exact, one packet outstanding
+PASS idle keepalive and reply observed
+PASS 40s full UDP blackout; both processes alive; fresh path confirmation; first delivery 3.56s after restoration
+512 packets. Repeat 64,1160,96,512 bytes x128. Inner bytes: 234496
+Identical input SHA256: 5ed891d3d4afbaf22e550e62a631edee405354137ca4e7f92411478fea5811d2
+LQ/2 UDP payload totals: 306993 310983 288905 310055 311322 311175 311249 309240 291217 304550
+mean overhead 30.31%; median 32.05%; range 23.20% .. 32.76%
+LQ/3 UDP payload totals: 294784 294859 295040 295084 294873 294784 294788 294752 294784 294821
+mean overhead 25.74%; median 25.72%; range 25.70% .. 25.84%
+mean total UDP payload change: -3.51%
+PASS simulated guard rejects offload/pending changes, rolls back check/reload/missing-chain failures
+PASS simulated source binding, route failure, guard persistence, reverse-order removal
+ASan + UBSan (leak checks disabled)
+cc  -O1 -g -D_FORTIFY_SOURCE=2 -DLQ_STATIC -fno-omit-frame-pointer -fno-pie -no-pie -fsanitize=address,undefined -Werror -std=c11 -Wall -Wextra -Wpedantic -o lq lq.c  -lssl -lcrypto -l:libsodium.so.23 -ldl -pthread
+cc  -O1 -g -D_FORTIFY_SOURCE=2 -DLQ_STATIC -fno-omit-frame-pointer -fno-pie -no-pie -fsanitize=address,undefined -Werror -std=c11 -Wall -Wextra -Wpedantic -DLQ_TEST -o lq-test lq.c  -lssl -lcrypto -l:libsodium.so.23 -ldl -pthread
+python3 tests/check.py
+PASS unauthenticated UDP not answered
+PASS valid-looking datagram with wrong outer key not answered
+PASS wrong server pin rejected
+PASS wrong client pin rejected
+PASS repeated authenticated UDP probe; no TUN
+PASS captured client datagrams bounded and all sample nonces unique
+PASS loss of first handshake packet, 1160-byte upload, encrypted body
+PASS reverse direction
+PASS length, IPv6, MTU, source, private/metadata and reverse-destination checks
+PASS captured datagram replay not delivered twice
+PASS ciphertext tamper dropped and next valid packet accepted
+PASS 100 sequential packets through the test adapter
+PASS 512 mixed packets, headroom and credit bound. Inner=234496, UDP bodies=294784, padding=15744, max=1252 bytes, UDP-body overhead=25.7%
+PASS non-private key rejected
+python3 -B tests/resilience.py
+PASS offline pin cross-check and fail-closed role, directory, symlink, FIFO, short key
+PASS first full-size datagram lost in each direction and recovered
+PASS one-way size limit denied readiness despite successful small handshake
+PASS PSK alone opens captured bootstrap but neither sampled application direction
+PASS legitimate reordered packets delivered once
+PASS bad IP checksum and forged reverse private-source packets refused
+PASS live client rekey with lost reply and old association replay rejected
