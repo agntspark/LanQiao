@@ -1,0 +1,155 @@
+#!/bin/sh
+# OpenWrt fw4. A guard survives daemon exit and normally also a firewall reload.
+set -eu
+umask 077
+state=/etc/lqudp/firewall.owner
+config=/etc/config/firewall
+snippet=/etc/nftables.d/87-lq3-guard.nft
+busy=/var/run/lq3-fw.lock
+fail() { echo "$*" >&2; exit 1; }
+validate() {
+    case "$src" in ''|*[!0-9.]*) fail 'Expected one private IPv4 address';; esac
+    printf '%s\n' "$src" | awk -F. 'NF==4 && ($1==10 || ($1==192 && $2==168) || ($1==172 && $2>=16 && $2<=31)) {for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || ($i ~ /^0./) || $i>255) exit 1; ok=1} END{if(!ok) exit 1}' || fail 'Invalid private IPv4'
+    case "$mac" in ''|*[!0-9a-f:]*) fail 'Invalid MAC address';; esac
+    printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[a-f0-9]{2}){5}$' || fail 'Expected unicast MAC address'
+    [ "$mac" != 00:00:00:00:00:00 ] || fail 'Empty MAC address'
+}
+check_offload() {
+    for option in flow_offloading flow_offloading_hw; do
+        case "$(uci -q get "firewall.@defaults[0].$option" || :)" in
+            1|true|yes|on) fail "Turn off $option before enabling or relying on guard";;
+        esac
+    done
+}
+read_state() {
+    [ -f "$state" ] || fail 'No LQ/3 guard is installed'
+    read -r version src mac checksum < "$state"
+    [ "$version" = LQ3 ] || fail 'Remove older guard with its original version first'
+    validate
+    [ -f "$snippet" ] && [ ! -L "$snippet" ] || fail 'Missing guard file'
+    actual=$(sha256sum "$snippet" | cut -d ' ' -f 1)
+    [ "$actual" = "$checksum" ] || fail 'Guard file changed externally; review it before continuing'
+}
+active() {
+    for ch in lq3_forward lq3_dns; do
+        rules=$(nft list chain inet fw4 "$ch") || fail "Missing $ch"
+        printf '%s\n' "$rules" | grep -Fq "ether saddr $mac" || fail "Missing MAC clause in $ch"
+        printf '%s\n' "$rules" | grep -Fq "ip saddr $src" || fail "Missing IPv4 clause in $ch"
+    done
+}
+case "$1" in
+status)
+    read_state; check_offload; active
+    [ "$#" -eq 1 ] || [ "$2" = "$src" ] || fail 'Guard address mismatch'
+    echo "guard loaded for $src on br-lan (rules present only, verify traffic separately)"
+    exit 0;;
+guard)
+    [ "$#" -eq 3 ] || fail 'lq-fw guard IPV4 MAC'
+    src=$2; mac=$(printf '%s' "$3" | tr A-F a-f)
+    validate; check_offload
+    [ -d /etc/nftables.d ] || fail 'firewall4 automatic include directory required'
+    [ ! -e "$state" ] && [ ! -e "$snippet" ] && [ ! -L "$snippet" ] || fail 'Existing guard, refusing overwrite'
+    if uci show firewall | grep -q "\.name='lq3'$"; then fail 'Existing zone lq3'; fi
+    for s in lq3allow lq3zone; do
+        if uci -q get "firewall.$s" >/dev/null; then fail "$s exists"; fi
+    done;;
+off)
+    [ -f "$state" ] || exit 0
+    read_state
+    [ ! -s /var/run/lqudp.route ] || fail 'First run lq-route off'
+    [ "$(uci -q get firewall.lq3zone.name)" = lq3 ] || fail 'Changed zone, manual review required'
+    [ "$(uci -q get firewall.lq3allow.name)" = LQ3-selected-device ] || fail 'Changed rule, manual review required';;
+*) fail "Usage: lq-fw guard LAN_IP MAC_ADDRESS | status | off";;
+esac
+pending=$(uci changes firewall)
+[ -z "$pending" ] || fail "Other firewall changes pending, resolve first"
+mkdir "$busy" || fail 'Another guard operation or stale lock'
+tmp=$(mktemp -d /etc/lqudp/fw.XXXXXX) || { rmdir "$busy"; exit 1; }
+dirty=no
+cleanup() {
+    rc=$?
+    trap - EXIT HUP INT TERM
+    if [ "$dirty" = yes ]; then
+        echo 'Guard transaction failed; restoring previous firewall configuration' >&2
+        set +e
+        uci -q revert firewall.lq3zone
+        uci -q revert firewall.lq3allow
+        restored=yes
+        cp -p "$tmp/firewall" "$config" || restored=no
+        if [ -f "$tmp/old.nft" ]; then
+            cp -p "$tmp/old.nft" "$snippet" || restored=no
+            cp -p "$tmp/owner" "$state" || restored=no
+        else
+            rm -f "$snippet" "$state" || restored=no
+        fi
+        /etc/init.d/firewall reload || restored=no
+        if [ "$restored" != yes ]; then
+            echo "Restore incomplete. Check from local console, backup at $tmp" >&2
+            rmdir "$busy"
+            exit 1
+        fi
+    fi
+    rm -rf "$tmp"
+    rmdir "$busy"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cp -p "$config" "$tmp/firewall"
+if [ "$1" = off ]; then
+    cp -p "$snippet" "$tmp/old.nft"
+    cp -p "$state" "$tmp/owner"
+    dirty=yes
+    uci delete firewall.lq3allow
+    uci delete firewall.lq3zone
+    rm "$snippet"
+else
+    cat > "$tmp/new.nft" <<RULES
+chain lq3_forward {
+    type filter hook forward priority -15; policy accept;
+    iifname "br-lan" ether saddr $mac meta nfproto ipv6 counter drop
+    iifname "br-lan" ether saddr $mac oifname != "lq0" counter drop
+    iifname "br-lan" ip saddr $src oifname != "lq0" counter drop
+    iifname "br-lan" oifname "lq0" ether saddr != $mac counter drop
+    iifname "br-lan" oifname "lq0" ip saddr != $src counter drop
+}
+chain lq3_dns {
+    type filter hook input priority -15; policy accept;
+    iifname "br-lan" ether saddr $mac meta l4proto { tcp, udp } th dport 53 counter drop
+    iifname "br-lan" ip saddr $src meta l4proto { tcp, udp } th dport 53 counter drop
+}
+RULES
+    dirty=yes
+    mv "$tmp/new.nft" "$snippet"
+    uci batch <<RULES
+set firewall.lq3zone=zone
+set firewall.lq3zone.name='lq3'
+add_list firewall.lq3zone.device='lq0'
+set firewall.lq3zone.input='REJECT'
+set firewall.lq3zone.output='ACCEPT'
+set firewall.lq3zone.forward='REJECT'
+set firewall.lq3zone.family='ipv4'
+set firewall.lq3zone.masq='1'
+set firewall.lq3zone.mtu_fix='1'
+set firewall.lq3allow=rule
+set firewall.lq3allow.name='LQ3-selected-device'
+set firewall.lq3allow.family='ipv4'
+set firewall.lq3allow.src='lan'
+set firewall.lq3allow.src_ip='$src'
+set firewall.lq3allow.src_mac='$mac'
+set firewall.lq3allow.dest='lq3'
+set firewall.lq3allow.proto='all'
+set firewall.lq3allow.target='ACCEPT'
+RULES
+fi
+uci commit firewall
+fw4 check
+/etc/init.d/firewall reload
+if [ "$1" = guard ]; then
+    active
+    checksum=$(sha256sum "$snippet" | cut -d ' ' -f 1)
+    printf 'LQ3 %s %s %s\n' "$src" "$mac" "$checksum" > "$state"
+else
+    rm -f "$state"
+fi
+dirty=no

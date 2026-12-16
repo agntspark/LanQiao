@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+START=96
+STOP=10
+USE_PROCD=1
+start_service() {
+    local vps
+    /usr/bin/lq verify client /etc/lqudp/keys >/dev/null || return 1
+    vps="$(cat /etc/lqudp/server.ip)" || return 1
+    [ -c /dev/net/tun ] || { echo "kmod-tun missing" >&2; return 1; }
+    if [ ! -e /var/run/lqudp.owns-tun ]; then
+        ip tuntap add dev lq0 mode tun || return 1
+        touch /var/run/lqudp.owns-tun
+    fi
+    ip -4 address replace 10.77.39.2/30 dev lq0 || return 1
+    ip link set dev lq0 mtu 1160 up || return 1
+    procd_open_instance
+    procd_set_param command /usr/bin/lq client "$vps" 41178 /etc/lqudp/keys lq0
+    procd_set_param respawn 3600 5 5
+    procd_set_param stderr 1
+    procd_set_param limits core="0 0"
+    procd_close_instance
+}
+service_started() {
+    if [ -f /etc/lqudp/source.ip ]; then
+        /usr/sbin/lq-route on "$(cat /etc/lqudp/source.ip)"
+    fi
+}
+service_stopped() {
+    /usr/sbin/lq-route off
+    if [ -e /var/run/lqudp.owns-tun ]; then
+        ip tuntap del dev lq0 mode tun && rm -f /var/run/lqudp.owns-tun
+    fi
+}

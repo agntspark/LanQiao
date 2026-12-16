@@ -1,0 +1,46 @@
+#!/bin/sh
+# One address on br-lan. Nothing changes the main routing table.
+set -eu
+state=/var/run/lqudp.route
+remove() {
+    [ -s "$state" ] || return 0
+    src=$(cat "$state")
+    ip -4 rule del pref 11301 iif br-lan from "$src/32" lookup 186 2>/dev/null || true
+    ip -4 route del table 186 default dev lq0 2>/dev/null || true
+    ip -4 rule del pref 11302 iif br-lan from "$src/32" prohibit 2>/dev/null || true
+    if ip -4 rule show | grep -Eq '^(11301|11302):'; then
+        echo 'Policies still present. Keeping ownership record and guard.' >&2; return 1
+    fi
+    rm -f "$state"
+}
+check() {
+    /usr/sbin/lq-fw status "$src" || return 1
+    ip -4 route get 1.1.1.1 from "$src" iif br-lan | grep -Eq 'dev lq0([[:space:]]|$)' || return 1
+    ip -4 rule show | grep -Eq '^11302:.*prohibit' || return 1
+}
+case "$1" in
+off) remove; exit 0;;
+status) src=$(cat "$state"); check; echo "selected source $src resolves through lq0"; exit 0;;
+on) src=$2;;
+*) echo 'usage: lq-route on MAC_LAN_IP | status | off' >&2; exit 2;;
+esac
+/usr/sbin/lq-fw status "$src"
+ip link show dev br-lan >/dev/null
+ip link show dev lq0 >/dev/null
+if [ -s "$state" ]; then
+    [ "$(cat "$state")" = "$src" ] || { echo 'disable old route first' >&2; exit 1; }
+    check && exit 0
+    remove
+fi
+if ip -4 rule show | grep -Eq '^(11301|11302):|lookup 186([[:space:]]|$)' ||
+   [ -n "$(ip -4 route show table 186 2>/dev/null || :)" ]; then
+    echo 'Routing priorities 11301/11302 or table 186 in use' >&2; exit 1
+fi
+echo "$src" > "$state"
+trap 'remove' EXIT
+trap 'exit 1' INT TERM HUP
+ip -4 rule add pref 11302 iif br-lan from "$src/32" prohibit
+ip -4 route add table 186 default dev lq0
+ip -4 rule add pref 11301 iif br-lan from "$src/32" lookup 186
+check
+trap - EXIT INT TERM HUP
