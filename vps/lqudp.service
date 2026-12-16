@@ -1,0 +1,25 @@
+[Unit]
+Description=LanQiao LQ/3 single-router tunnel
+Wants=network-online.target
+After=network-online.target nftables.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/lqudp/vps.conf
+User=lqudp
+Group=lqudp
+ExecStartPre=/usr/local/bin/lq verify server /etc/lqudp/keys
+ExecStartPre=+/usr/local/libexec/lq-net up $WAN
+ExecStart=/usr/local/bin/lq server 0.0.0.0 41178 /etc/lqudp/keys lq0
+ExecStopPost=+/usr/local/libexec/lq-net down
+Restart=on-failure
+RestartSec=6
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
